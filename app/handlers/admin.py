@@ -29,7 +29,8 @@ ADMIN_HELP = (
     "   типы: <code>sale</code> — скидка %, <code>money</code> — ₽ на баланс, <code>days</code> — дни подписки\n"
     "   пример: <code>/promo NEWYEAR sale 20 100 14</code>\n"
     "/promos — список, /delpromo <code>КОД</code> — удалить\n"
-    "/broadcast — ответь этой командой на сообщение, разошлю всем"
+    "/broadcast — ответь этой командой на сообщение, разошлю всем\n"
+    "/backup — прислать копию базы"
 )
 
 
@@ -181,3 +182,23 @@ async def cmd_broadcast(m: Message, db: DB, bot: Bot):
             pass
         await asyncio.sleep(0.05)
     await m.answer(f"Разослано: {ok}/{len(ids)}")
+
+
+@router.message(Command("backup"))
+async def cmd_backup(m: Message, db: DB):
+    import os
+    import sqlite3
+    import tempfile
+    from aiogram.types import FSInputFile
+    path = os.path.join(tempfile.gettempdir(), f"telezhka-{int(time.time())}.db")
+    src = sqlite3.connect(config.DB_PATH)
+    dst = sqlite3.connect(path)
+    try:
+        src.backup(dst)  # консистентная копия даже при работающем боте
+    finally:
+        dst.close()
+        src.close()
+    try:
+        await m.answer_document(FSInputFile(path), caption="🗄 Бэкап базы. Храни в личке, там данные юзеров.")
+    finally:
+        os.remove(path)
