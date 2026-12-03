@@ -146,10 +146,6 @@ async def sub_view(db: DB, xuis, uid: int) -> tuple[str, InlineKeyboardMarkup]:
         user = await db.get_user(uid)
         text += ("🔗 <b>Ссылка-подписка</b> (нажми, чтобы скопировать):\n"
                  f"<code>{config.SUB_PUBLIC_URL}/sub/{user['sub_token']}</code>")
-        backup = [(LOC_BY_KEY[k], k) for k in sub.locations if k in LOC_BY_KEY and LOC_BY_KEY[k].sub_url]
-        if backup:
-            text += "\n\n<i>Не обновляется? Запасные ссылки по странам:</i>\n" + "\n".join(
-                f"{loc.flag} <code>{loc.sub_url}/{sub_id(user['sub_token'], k)}</code>" for loc, k in backup)
     elif any(LOC_BY_KEY[k].sub_url for k in sub.locations if k in LOC_BY_KEY):
         user = await db.get_user(uid)
         parts = []

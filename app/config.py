@@ -123,6 +123,17 @@ CRYPTOPAY_TOKEN = _env("CRYPTOPAY_TOKEN")            # пусто = крипта
 CRYPTOPAY_TESTNET = _bool("CRYPTOPAY_TESTNET")
 CRYPTOPAY_ASSETS = _env("CRYPTOPAY_ASSETS", "USDT,TON")
 
+# Platega (СБП). Пусто = кнопка СБП не показывается.
+PLATEGA_MERCHANT_ID = _env("PLATEGA_MERCHANT_ID")
+PLATEGA_SECRET = _env("PLATEGA_SECRET")
+PLATEGA_BASE_URL = _env("PLATEGA_BASE_URL", "https://api.payplatform.cc")
+PLATEGA_METHOD = int(_env("PLATEGA_METHOD", "2") or 2)   # 2 = СБП QR
+PLATEGA_RETURN_URL = _env("PLATEGA_RETURN_URL", "https://t.me")  # куда вернуть после оплаты (ссылка на бота)
+PLATEGA_EMAIL = _env("PLATEGA_EMAIL", "tg{uid}@telezhka.bot")    # обязательное поле у Platega
+PLATEGA_MIN = int(_env("PLATEGA_MIN", "10") or 10)
+PLATEGA_MAX = int(_env("PLATEGA_MAX", "10000") or 10000)
+PLATEGA_ON = bool(PLATEGA_MERCHANT_ID and PLATEGA_SECRET)
+
 DEVICE_LIMIT = int(_env("DEVICE_LIMIT", "3"))        # limitIp в 3X-UI, 0 = без лимита
 DB_PATH = _env("DB_PATH", "data/telezhka.db")
 
@@ -133,8 +144,10 @@ TERMS_URL = _env("TERMS_URL")
 # ── Баланс / рефералка ──
 REF_PERCENT = int(_env("REF_PERCENT", "10"))          # % с оплат приглашённого на баланс пригласившему
 STARS_PER_100_RUB = int(_env("STARS_PER_100_RUB", "71"))  # курс для пополнения баланса звёздами
-TOPUP_PRESETS = [int(x) for x in (_env("TOPUP_PRESETS", "100,200,300,500") or "").split(",") if x.strip()]
-TOPUP_MIN, TOPUP_MAX = 50, 20000
+TOPUP_MIN = int(_env("TOPUP_MIN", "50") or 50)
+TOPUP_MAX = int(_env("TOPUP_MAX", "10000") or 10000)  # лимит одного пополнения
+TOPUP_PRESETS = [v for v in (int(x) for x in (_env("TOPUP_PRESETS", "100,200,300,500") or "").split(",") if x.strip())
+                 if TOPUP_MIN <= v <= TOPUP_MAX]
 
 
 def rub_to_stars(rub: int) -> int:

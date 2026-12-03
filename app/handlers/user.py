@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, LabeledPrice, Message, PreCheckoutQuery
 from .. import config
 from ..config import LOCATIONS, PLANS, discounted, rub_to_stars, visible_plans
 from ..cryptopay import CryptoPay
+from ..platega import DEAD as PG_DEAD, PAID as PG_PAID, Platega
 from ..db import DB
 from ..service import apply_promo, check_order, finalize_payment, pay_from_balance, plan_locations
 from ..views import (HELP_TEXT, balance_text, docs_kb, kb, loc_label, main_kb, main_text, plans_kb, plans_text,
@@ -150,6 +151,8 @@ async def show_pay(c: CallbackQuery, db: DB, crypto: CryptoPay | None, plan_key:
     rows = []
     if user["balance"] >= rub:
         rows.append([(f"💰 С баланса — {rub}₽", f"bal:{plan_key}:{loc}")])
+    if config.PLATEGA_ON and config.PLATEGA_MIN <= rub <= config.PLATEGA_MAX:
+        rows.append([(f"💳 СБП — {rub}₽", f"sbp:{plan_key}:{loc}")])
     rows.append([(f"⭐ Telegram Stars — {stars}⭐", f"stars:{plan_key}:{loc}")])
     if crypto:
         rows.append([(f"💎 Крипта (USDT/TON) — {rub}₽", f"crypto:{plan_key}:{loc}")])
@@ -253,15 +256,36 @@ async def cb_crypto(c: CallbackQuery, db: DB, crypto: CryptoPay | None):
 
 
 @router.callback_query(F.data.startswith("check:"))
-async def cb_check(c: CallbackQuery, db: DB, crypto: CryptoPay | None, xuis, bot: Bot):
+async def cb_check(c: CallbackQuery, db: DB, crypto: CryptoPay | None, platega: Platega | None, xuis, bot: Bot):
     pid = int(c.data.split(":")[1])
     p = await db.get_payment(pid)
-    if not p or p["user_id"] != c.from_user.id or not crypto:
+    if not p or p["user_id"] != c.from_user.id:
         return await c.answer("Платёж не найден", show_alert=True)
     if p["status"] == "paid":
         return await c.answer("Уже оплачено ✅", show_alert=True)
     if p["status"] != "pending":
         return await c.answer("Этот счёт уже недействителен, создай новый", show_alert=True)
+
+    if p["method"] == "sbp":
+        if not platega:
+            return await c.answer("СБП сейчас выключен", show_alert=True)
+        try:
+            st = await platega.status(p["external_id"])
+        except Exception as e:
+            log.warning("platega status: %s", e)
+            return await c.answer("Платёжка не отвечает, попробуй через минуту", show_alert=True)
+        if st in PG_PAID:
+            await c.answer("Оплата найдена 🎉")
+            await finalize_payment(bot, db, xuis, pid)
+        elif st in PG_DEAD or st == "NOT_FOUND":
+            await db.mark_status(pid, "expired")
+            await c.answer("Счёт отменён или истёк, создай новый", show_alert=True)
+        else:
+            await c.answer("Оплата пока не пришла. Если уже заплатил, подожди минуту.", show_alert=True)
+        return
+
+    if not crypto:
+        return await c.answer("Платёж не найден", show_alert=True)
 
     try:
         items = await crypto.get_invoices([p["external_id"]])
@@ -276,6 +300,56 @@ async def cb_check(c: CallbackQuery, db: DB, crypto: CryptoPay | None, xuis, bot
         await c.answer("Счёт истёк, создай новый", show_alert=True)
     else:
         await c.answer("Оплата пока не пришла. Если уже заплатил, подожди минуту.", show_alert=True)
+
+
+# ── Platega (СБП) ──
+async def sbp_invoice(c: CallbackQuery, db: DB, platega: Platega, plan_key: str, loc: str,
+                      rub: int, title: str, back: str):
+    pid = await db.create_payment(c.from_user.id, plan_key, loc, "sbp", rub, "RUB", rub=rub)
+    try:
+        tx = await platega.create(rub, f"{config.BRAND}: {title}", str(pid), c.from_user.id,
+                                  config.PLATEGA_RETURN_URL, config.PLATEGA_RETURN_URL)
+    except Exception as e:
+        log.warning("platega create: %s", e)
+        await db.mark_status(pid, "failed")
+        return await c.answer("Оплата по СБП сейчас недоступна, попробуй позже или выбери другой способ",
+                              show_alert=True)
+    await db.set_external(pid, str(tx["transactionId"]))
+    await show(c,
+               f"💳 Счёт на <b>{rub}₽</b> по СБП создан.\n\n"
+               f"Жми «Оплатить», откроется страница с QR-кодом: отсканируй его в приложении банка "
+               f"или выбери банк, если ты с телефона.\n\n"
+               f"После оплаты всё зачислится само в течение минуты, либо нажми «Я оплатил». "
+               f"Счёт действует 15 минут.",
+               kb([("💳 Оплатить", f"url:{tx['redirect']}")],
+                  [("✅ Я оплатил", f"check:{pid}")],
+                  [("◀️ Назад", back)]))
+
+
+@router.callback_query(F.data.startswith("sbp:"))
+async def cb_sbp(c: CallbackQuery, db: DB, platega: Platega | None):
+    if not platega:
+        return await c.answer("Оплата по СБП сейчас выключена", show_alert=True)
+    _, plan_key, loc = c.data.split(":")
+    user = await user_of(db, c.from_user)
+    err = check_order(plan_key, loc, bool(user["trial_used"]))
+    if err:
+        return await c.answer(err, show_alert=True)
+    rub, _ = plan_price(plan_key, user)
+    if not config.PLATEGA_MIN <= rub <= config.PLATEGA_MAX:
+        return await c.answer("Эту сумму нельзя оплатить по СБП", show_alert=True)
+    await sbp_invoice(c, db, platega, plan_key, loc, rub,
+                      f"{PLANS[plan_key].title} · {loc_label(loc)}", "buy")
+
+
+@router.callback_query(F.data.startswith("tsbp:"))
+async def cb_top_sbp(c: CallbackQuery, db: DB, platega: Platega | None):
+    if not platega:
+        return await c.answer("Оплата по СБП сейчас выключена", show_alert=True)
+    rub = int(c.data.split(":")[1])
+    if not _topup_ok(rub) or not config.PLATEGA_MIN <= rub <= config.PLATEGA_MAX:
+        return await c.answer("Неверная сумма", show_alert=True)
+    await sbp_invoice(c, db, platega, "topup", "", rub, f"пополнение баланса +{rub}₽", "balance")
 
 
 # ── баланс ──
@@ -310,7 +384,10 @@ async def msg_top_custom(m: Message, state: FSMContext, crypto: CryptoPay | None
 
 
 def topup_method_view(rub: int, crypto_on: bool = True):
-    rows = [[(f"⭐ Telegram Stars — {rub_to_stars(rub)}⭐", f"tstars:{rub}")]]
+    rows = []
+    if config.PLATEGA_ON and config.PLATEGA_MIN <= rub <= config.PLATEGA_MAX:
+        rows.append([(f"💳 СБП — {rub}₽", f"tsbp:{rub}")])
+    rows.append([(f"⭐ Telegram Stars — {rub_to_stars(rub)}⭐", f"tstars:{rub}")])
     if crypto_on:
         rows.append([(f"💎 Крипта (USDT/TON) — {rub}₽", f"tcrypto:{rub}")])
     rows.append([("◀️ Назад", "balance")])

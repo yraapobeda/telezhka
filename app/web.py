@@ -106,8 +106,12 @@ class Merger:
         return a
 
 
-async def start(host: str, port: int, merger: Merger) -> web.AppRunner:
-    runner = web.AppRunner(merger.app())
+async def start(host: str, port: int, merger: Merger, extra=None) -> web.AppRunner:
+    """extra(app) — добавить свои роуты (например, колбэк платёжки)."""
+    a = merger.app()
+    if extra:
+        extra(a)
+    runner = web.AppRunner(a)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
     return runner

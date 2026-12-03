@@ -273,8 +273,11 @@ class DB:
         await self._exec("UPDATE payments SET status=? WHERE id=? AND status='pending'", (status, pid))
 
     async def pending_crypto(self):
+        return await self.pending_method("crypto")
+
+    async def pending_method(self, method: str):
         return await self._all(
-            "SELECT * FROM payments WHERE method='crypto' AND status='pending' AND external_id IS NOT NULL")
+            "SELECT * FROM payments WHERE method=? AND status='pending' AND external_id IS NOT NULL", (method,))
 
     async def revenue(self, since: int):
         return await self._all(

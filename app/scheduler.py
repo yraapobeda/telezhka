@@ -9,6 +9,7 @@ from aiogram import Bot
 
 from .config import PLANS
 from .cryptopay import CryptoPay
+from .platega import DEAD as PG_DEAD, PAID as PG_PAID, Platega
 from .db import DB
 from .service import finalize_payment, remove_clients
 from .views import fmt_date, kb
@@ -32,6 +33,35 @@ async def poll_crypto(bot: Bot, db: DB, xuis, crypto: CryptoPay):
                 await finalize_payment(bot, db, xuis, p["id"])
             elif inv["status"] == "expired":
                 await db.mark_status(p["id"], "expired")
+
+
+PG_TTL = 2 * 3600  # через сколько считать неоплаченный СБП-счёт мёртвым
+
+
+async def poll_platega(bot: Bot, db: DB, xuis, platega: Platega):
+    now = int(time.time())
+    for p in await db.pending_method("sbp"):
+        try:
+            st = await platega.status(p["external_id"])
+        except Exception as e:
+            log.warning("platega status #%s: %s", p["id"], e)
+            continue
+        if st in PG_PAID:
+            await finalize_payment(bot, db, xuis, p["id"])
+        elif st in PG_DEAD or st == "NOT_FOUND" or now - p["created_at"] > PG_TTL:
+            await db.mark_status(p["id"], "expired")
+
+
+async def platega_callback(bot: Bot, db: DB, xuis, platega: Platega, tx_id: str):
+    """Колбэку не верим на слово: перепроверяем статус через API и проводим платёж."""
+    for p in await db.pending_method("sbp"):
+        if p["external_id"] == tx_id:
+            st = await platega.status(tx_id)
+            if st in PG_PAID:
+                await finalize_payment(bot, db, xuis, p["id"])
+            elif st in PG_DEAD:
+                await db.mark_status(p["id"], "expired")
+            return
 
 
 async def _send(bot: Bot, uid: int, text: str, markup=None):
@@ -65,11 +95,12 @@ async def cleanup(db: DB, xuis):
             await db.delete_sub(s.user_id)
 
 
-async def run(bot: Bot, db: DB, xuis, crypto: CryptoPay | None):
+async def run(bot: Bot, db: DB, xuis, crypto: CryptoPay | None, platega: Platega | None = None):
     tick = 0
     while True:
         for name, coro, every in (
             ("crypto", (lambda: poll_crypto(bot, db, xuis, crypto)) if crypto else None, 1),
+            ("platega", (lambda: poll_platega(bot, db, xuis, platega)) if platega else None, 1),
             ("notify", lambda: notify(bot, db), 10),
             ("cleanup", lambda: cleanup(db, xuis), 360),
         ):
